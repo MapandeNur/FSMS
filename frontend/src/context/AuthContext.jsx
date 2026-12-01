@@ -3,226 +3,275 @@ import React, {
   useState,
   useContext,
   useEffect,
+  useCallback
 } from "react";
 
 import api from "../api/client";
 
 const AuthContext = createContext(null);
 
+// Get the actual response data
+const getResponseData = (response) => {
+  if (
+      response &&
+      response.data &&
+      response.data.data
+  ) {
+      return response.data.data;
+  }
+
+  if (response && response.data) {
+      return response.data;
+  }
+
+  return {};
+};
+
+// Get token from API response
+const getTokenFromResponse = (response) => {
+  const data = getResponseData(response);
+
+  if (data.token) {
+      return data.token;
+  }
+
+  if (data.access_token) {
+      return data.access_token;
+  }
+
+  return null;
+};
+
+// Get user from API response
+const getUserFromResponse = (response) => {
+  const data = getResponseData(response);
+
+  if (data.user) {
+      return data.user;
+  }
+
+  if (data.id) {
+      return data;
+  }
+
+  return null;
+};
+
+// Get user roles
+const getUserRoles = (userData) => {
+  if (!userData) {
+      return [];
+  }
+
+  if (Array.isArray(userData.roles)) {
+      return userData.roles.map((role) => {
+          if (typeof role === "string") {
+              return role;
+          }
+
+          if (role && role.name) {
+              return role.name;
+          }
+
+          return null;
+      }).filter(Boolean);
+  }
+
+  if (userData.role) {
+      if (typeof userData.role === "string") {
+          return [userData.role];
+      }
+
+      if (userData.role.name) {
+          return [userData.role.name];
+      }
+  }
+
+  return [];
+};
+
 export const AuthProvider = ({ children }) => {
   const [user, setUser] = useState(null);
 
   const [token, setToken] = useState(
-    localStorage.getItem("token")
+      localStorage.getItem("token")
   );
 
   const [loading, setLoading] = useState(true);
 
-  // =========================
-  // GET USER ROLE
-  // =========================
-  const getUserRole = (userData) => {
-    if (!userData) {
-      return null;
-    }
-
-    /*
-     * Backend returns:
-     *
-     * roles: [
-     *   {
-     *     id: 1,
-     *     name: "admin"
-     *   }
-     * ]
-     */
-
-    if (
-      Array.isArray(userData.roles) &&
-      userData.roles.length > 0
-    ) {
-      return userData.roles[0]?.name || null;
-    }
-
-    /*
-     * Fallback in case backend later
-     * returns a single role field.
-     */
-
-    return userData.role?.name || userData.role || null;
-  };
-
-  // =========================
-  // CHECK SAVED LOGIN
-  // =========================
-  useEffect(() => {
-    try {
-      const storedToken =
-        localStorage.getItem("token");
-
-      const storedUser =
-        localStorage.getItem("user");
-
-      if (storedToken) {
-        setToken(storedToken);
-      }
-
-      if (storedUser) {
-        setUser(JSON.parse(storedUser));
-      }
-    } catch (error) {
-      console.error(
-        "Error loading authentication:",
-        error
-      );
-
+  // Clear authentication information
+  const clearAuthentication = useCallback(() => {
       localStorage.removeItem("token");
       localStorage.removeItem("user");
 
       setToken(null);
       setUser(null);
-    } finally {
-      setLoading(false);
-    }
   }, []);
 
+  // Verify saved token when application starts
+  useEffect(() => {
+      let active = true;
+
+      const initializeAuthentication = async () => {
+          const savedToken = localStorage.getItem("token");
+
+          if (!savedToken) {
+              if (active) {
+                  setToken(null);
+                  setUser(null);
+                  setLoading(false);
+              }
+
+              return;
+          }
+
+          try {
+              const response = await api.get("/auth/me");
+
+              const currentUser = getUserFromResponse(response);
+
+              if (!currentUser || !currentUser.id) {
+                  throw new Error("Invalid user information from server.");
+              }
+
+              if (active) {
+                  localStorage.setItem(
+                      "user",
+                      JSON.stringify(currentUser)
+                  );
+
+                  setToken(savedToken);
+                  setUser(currentUser);
+              }
+          } catch (error) {
+              console.error(
+                  "Authentication verification failed:",
+                  error
+              );
+
+              if (active) {
+                  clearAuthentication();
+              }
+          } finally {
+              if (active) {
+                  setLoading(false);
+              }
+          }
+      };
+
+      initializeAuthentication();
+
+      return () => {
+          active = false;
+      };
+  }, [clearAuthentication]);
+
+  // Login
   const login = async (email, password) => {
     try {
-      const response = api.post(
-        "/auth/login",
-        {
-          email,
-          password,
+        const response = await api.post("/auth/login", {
+            email: email,
+            password: password
+        });
+
+        const newToken = getTokenFromResponse(response);
+
+        if (!newToken) {
+            throw new Error(
+                "Login failed: API did not return an authentication token."
+            );
         }
-      );
 
-     
+        // Save token before requesting user information
+        localStorage.setItem("token", newToken);
+        setToken(newToken);
 
-      const responseData =
-        response.data?.data ||
-        response.data;
+        let userData = getUserFromResponse(response);
 
-      const newToken =
-        responseData?.token ||
-        responseData?.access_token;
+        // If login response has no user, get user from /auth/me
+        if (!userData || !userData.id) {
+            const userResponse = await api.get("/auth/me");
+            userData =
+            getUserFromResponse(userResponse);
+            }
 
-      const userData =
-        responseData?.user ||
-        responseData?.data?.user;
+            if (!userData || !userData.id) {
+                throw new Error(
+                    "Login succeeded but valid user information was not returned."
+                );
+            }
 
-      
-      if (!newToken) {
-        console.error(
-          "Login response does not contain a token:",
-          response.data
-        );
+            localStorage.setItem(
+                "user",
+                JSON.stringify(userData)
+            );
 
-        throw new Error(
-          "Authentication token was not returned by the server."
-        );
+            setUser(userData);
+
+            return userData;
+
+        } catch (error) {
+            console.error("LOGIN ERROR:", error);
+
+            clearAuthentication();
+
+            throw error;
+        }
+    };
+
+    // Logout
+    const logout = async () => {
+      try {
+          if (localStorage.getItem("token")) {
+              await api.post("/auth/logout");
+          }
+      } catch (error) {
+          console.error("Logout error:", error);
+      } finally {
+          clearAuthentication();
       }
-
-      localStorage.setItem(
-        "token",
-        newToken
-      );
-
-      setToken(newToken);
-
-   
-      if (userData) {
-        localStorage.setItem(
-          "user",
-          JSON.stringify(userData)
-        );
-
-        setUser(userData);
-
-       
-      } else {
-        localStorage.removeItem("user");
-        setUser(null);
-      }
-
-
-      return userData;
-    } catch (error) {
-      console.error(
-        "LOGIN FAILED:",
-        error
-      );
-
-      throw error;
-    }
   };
 
-  
-  const logout = async () => {
-    try {
-      if (token) {
-       api.post(
-          "/auth/logout"
-        );
-      }
-    } catch (error) {
-      console.error(
-        "Logout API error:",
-        error
-      );
-    } finally {
-      localStorage.removeItem("token");
-      localStorage.removeItem("user");
+  // User role information
+  const userRoles = getUserRoles(user);
 
-      setToken(null);
-      setUser(null);
-    }
-  };
+  const userRole = userRoles.length > 0
+      ? userRoles[0]
+      : null;
 
- 
-  const userRole = getUserRole(user);
-
-  
   const value = {
-    user,
-    token,
-    login,
-    logout,
+      user: user,
+      token: token,
+      loading: loading,
 
-    userRole,
+      login: login,
+      logout: logout,
 
-    isAdmin:
-      userRole === "admin",
+      userRole: userRole,
+      userRoles: userRoles,
 
-    isSupervisor:
-      userRole === "supervisor",
+      isAuthenticated: Boolean(token && user),
 
-    isHrOfficer:
-      userRole === "hr_officer",
-
-    isStudent:
-      userRole === "student",
-
-    isAuthenticated:
-      Boolean(token),
-
-    loading,
+      isAdmin: userRoles.includes("admin"),
+      isSupervisor: userRoles.includes("supervisor"),
+      isHrOfficer: userRoles.includes("hr_officer"),
+      isStudent: userRoles.includes("student")
   };
 
   return (
-    <AuthContext.Provider value={value}>
-      {children}
-    </AuthContext.Provider>
+      <AuthContext.Provider value={value}>
+          {children}
+      </AuthContext.Provider>
   );
 };
-
+// Custom authentication hook
 export const useAuth = () => {
-  const context =
-    useContext(AuthContext);
+  const context = useContext(AuthContext);
 
   if (!context) {
-    throw new Error(
-      "useAuth must be used within AuthProvider"
-    );
+      throw new Error(
+          "useAuth must be used inside AuthProvider"
+      );
   }
 
   return context;

@@ -62,12 +62,12 @@ const Dashboard = () => {
 
       const response = await api.get("/v1/students");
 
-      const responseData = response.data?.data;
+      const responseData = response.data&&data;
 
       // Laravel paginated Resource response
       if (Array.isArray(responseData)) {
         setStudents(responseData);
-      } else if (Array.isArray(responseData?.data)) {
+      } else if (Array.isArray(responseData&&data)) {
         setStudents(responseData.data);
       } else {
         setStudents([]);
@@ -220,7 +220,7 @@ const Dashboard = () => {
                 fontWeight: 700,
               }}
             >
-              Welcome back, {user?.name || "User"} 👋
+              Welcome back, {user&&name || "User"} 👋
             </Title>
 
             <Text style={{ color: "#777", fontSize: 14 }}>
